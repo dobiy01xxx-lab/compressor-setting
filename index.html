@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="コンプ計算">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>BPMコンプ計算機</title>
+<style>
+/* layout: 一列のラックユニット風。BPM → 2つの読み値 → 1拍のゲインリダクション図 → 早見表 */
+:root{--bg:#e4e8ea;--panel:#f7f9f9;--fg:#172126;--mute:#52636b;--line:#c3cdd1;--att:#b34a00;--rel:#00707c;--mono:'IBM Plex Mono',ui-monospace,monospace;--sans:'IBM Plex Sans JP',system-ui,sans-serif}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#11181b;--panel:#1a2327;--fg:#e8eef0;--mute:#9aadb5;--line:#334248;--att:#ffa04d;--rel:#4fd0dc;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#11181b;--panel:#1a2327;--fg:#e8eef0;--mute:#9aadb5;--line:#334248;--att:#ffa04d;--rel:#4fd0dc;color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font:15px/1.7 var(--sans)}
+main{max-width:600px;margin:auto;padding-block:24px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:16px}
+h1{font-size:20px;margin:0}h2{font-size:14px;margin:0 0 8px}
+section{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:16px;min-width:0}
+button,input,select{font:inherit;color:var(--fg);background:var(--panel);border:1px solid var(--line);border-radius:4px;min-height:44px}
+button{cursor:pointer;padding:0 14px}
+:focus-visible{outline:2px solid var(--rel);outline-offset:2px}
+.bpm{display:flex;gap:8px}
+#bpm{flex:1;min-width:0;font:600 40px var(--mono);text-align:center}
+#range{width:100%;border:0;accent-color:var(--rel)}
+#tap{width:100%;font-weight:700}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.val{font:600 clamp(28px,9vw,44px)/1.3 var(--mono);font-variant-numeric:tabular-nums}
+.val small{font-size:14px;margin-left:4px}
+.a{color:var(--att)}.r{color:var(--rel)}
+select{width:100%}
+svg{display:block;width:100%;height:auto}
+table{width:100%;border-collapse:collapse;font:14px var(--mono);font-variant-numeric:tabular-nums}
+td,th{text-align:right;padding:6px 0;border-bottom:1px solid var(--line)}
+td:first-child,th:first-child{text-align:left}
+p{margin:0;color:var(--mute);font-size:13px}
+</style>
+<style>body{margin:0;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom);touch-action:manipulation}select,input{font-size:16px}#bpm{font-size:40px}</style>
+</head><body>
+<main>
+<h1>BPMコンプ計算機</h1>
+<section>
+ <label for="bpm">BPM（30〜300）</label>
+ <div class="bpm"><button id="dn" aria-label="BPMを1下げる">−</button><input id="bpm" type="number" inputmode="decimal" min="30" max="300" step="any" value="120"><button id="up" aria-label="BPMを1上げる">＋</button></div>
+ <input id="range" type="range" min="30" max="300" value="120" aria-label="BPMスライダー">
+ <button id="tap">曲に合わせてタップして測定</button>
+ <p id="msg" aria-live="polite"></p>
+</section>
+<div class="pair">
+ <section><h2 class="a">アタックタイム</h2><div class="val a" id="av"></div><label for="as">基準の音符</label><select id="as"></select></section>
+ <section><h2 class="r">リリースタイム</h2><div class="val r" id="rv"></div><label for="rs">基準の音符</label><select id="rs"></select></section>
+</div>
+<section><h2>1拍の中での効き方（イメージ）</h2><svg id="g" viewBox="0 0 560 150" role="img" aria-label="1拍のゲインリダクションの図"></svg><p>横幅は4分音符1つ分。下に行くほど圧縮が深い状態です。曲線は単純化しています。</p></section>
+<section><h2>音符の長さ早見表（ms）</h2><table><thead><tr><th>音符</th><th>通常</th><th>付点</th><th>3連</th></tr></thead><tbody id="tb"></tbody></table></section>
+<p>表示される値は、テンポの音符の長さから計算した出発点です。実際の効き方は機種や素材で変わるので、耳とゲインリダクションメーターで微調整してください。</p>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const whole=b=>240000/b, f=v=>v>=100?v.toFixed(0):v>=10?v.toFixed(1):v.toFixed(2);
+for(const d of [1024,512,256,128,64,32]) $('as').add(new Option('1/'+d+' 音符',d));
+for(const d of [32,16,8,4,2,1]) $('rs').add(new Option(d===1?'全音符':'1/'+d+' 音符',d));
+$('as').value=128;$('rs').value=8;
+let bpm=120,taps=[];
+function draw(){
+ const w=whole(bpm),a=w/$('as').value,r=w/$('rs').value,beat=w/4;
+ $('av').innerHTML=f(a)+'<small>ms</small>';$('rv').innerHTML=f(r)+'<small>ms</small>';
+ const x=t=>10+540*t/beat,hold=Math.max(a,beat*.25),pts=(from,to,fn)=>{let s='';for(let i=0;i<=40;i++){const t=from+(to-from)*i/40;s+=' L'+x(t).toFixed(1)+' '+(20+90*fn(t)).toFixed(1)}return s};
+ const depth=t=>1-Math.exp(-3*t/a), top=depth(hold), end=Math.min(beat,hold+r);
+ const p1=pts(0,hold,depth), p2=pts(hold,end,t=>top*(Math.exp(-3*(t-hold)/r)-Math.exp(-3))/(1-Math.exp(-3)));
+ $('g').innerHTML='<line x1="10" y1="20" x2="550" y2="20" stroke="var(--line)"/><path d="M10 20'+p1+'" fill="none" stroke="var(--att)" stroke-width="3"/><path d="M'+x(hold)+' '+(20+90*top)+p2+(end<beat?' L550 20':'')+'" fill="none" stroke="var(--rel)" stroke-width="3"/><g font-size="13" fill="var(--mute)"><text x="10" y="14">0 ms</text><text x="550" y="14" text-anchor="end">'+f(beat)+' ms（1拍）</text><text x="10" y="140">'+(hold+r>beat?'リリースが次の拍まで残ります':'次の拍までに戻ります')+'</text></g>';
+ $('tb').innerHTML=[1,2,4,8,16,32,64,128].map(d=>'<tr><td>'+(d===1?'全':'1/'+d)+'</td>'+[1,1.5,2/3].map(m=>'<td>'+f(w/d*m)+'</td>').join('')+'</tr>').join('');
+}
+function set(v,fromInput){
+ v=parseFloat(v);
+ if(!(v>=30&&v<=300)){$('msg').textContent='30〜300の数値を入力してください。';return}
+ bpm=v;$('msg').textContent='';if(!fromInput)$('bpm').value=v;$('range').value=v;draw();
+}
+$('bpm').oninput=e=>set(e.target.value,true);
+$('range').oninput=e=>set(e.target.value);
+$('dn').onclick=()=>set(Math.max(30,bpm-1));$('up').onclick=()=>set(Math.min(300,bpm+1));
+$('as').onchange=$('rs').onchange=draw;
+$('tap').onclick=()=>{
+ const n=performance.now();if(taps.length&&n-taps.at(-1)>2200)taps=[];
+ taps.push(n);taps=taps.slice(-8);
+ if(taps.length<2){$('msg').textContent='続けてタップしてください。';return}
+ set(Math.round(60000*(taps.length-1)/(n-taps[0])));
+};
+draw();
+</script>
+<script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');</script>
+</body></html>
